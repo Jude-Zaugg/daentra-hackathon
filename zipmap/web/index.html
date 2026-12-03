@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>San Francisco by Zip Code</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #f4f7fb; --muted: #a9b6c7; --panel: rgba(10, 16, 26, 0.72); --line: rgba(255, 255, 255, 0.14);
+    --accent: #3ee6ff; --bad: #ff8a7a;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05080e; color: var(--ink);
+               font: 15px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+  /* Search */
+  .search { position: fixed; top: 22px; left: 50%; transform: translateX(-50%); z-index: 5;
+            display: flex; gap: 8px; padding: 8px; border-radius: 16px; background: var(--panel);
+            border: 1px solid var(--line); backdrop-filter: blur(14px); box-shadow: 0 10px 40px rgba(0,0,0,0.45); }
+  .search input { width: 260px; max-width: 52vw; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--line);
+                  background: rgba(255,255,255,0.06); color: var(--ink); font: inherit; font-size: 16px; letter-spacing: 0.5px; outline: none; }
+  .search input:focus { border-color: var(--accent); }
+  .search input::placeholder { color: var(--muted); letter-spacing: 0; }
+  .btn { padding: 11px 18px; border-radius: 10px; border: 0; font: inherit; font-weight: 600; cursor: pointer;
+         background: var(--accent); color: #04232b; }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn.ghost { background: rgba(255,255,255,0.08); color: var(--ink); border: 1px solid var(--line); }
+  .shake { animation: shake 0.35s; }
+  @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+  .msg { position: fixed; top: 86px; left: 50%; transform: translateX(-50%); z-index: 5; color: var(--bad);
+         font-size: 13.5px; background: var(--panel); padding: 6px 12px; border-radius: 8px; }
+
+  /* Zip card */
+  .card { position: fixed; left: 22px; bottom: 26px; z-index: 5; min-width: 260px; max-width: 360px; padding: 18px 20px;
+          border-radius: 16px; background: var(--panel); border: 1px solid var(--line); backdrop-filter: blur(14px);
+          box-shadow: 0 10px 40px rgba(0,0,0,0.45); transition: opacity 0.5s, transform 0.5s; }
+  .card.out { opacity: 0; transform: translateY(12px); pointer-events: none; }
+  .card .zip { font-size: 40px; font-weight: 700; letter-spacing: 1px; line-height: 1; color: var(--accent); }
+  .card .name { font-size: 17px; font-weight: 600; margin-top: 6px; }
+  .card .meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .card .actions { margin-top: 14px; display: flex; gap: 8px; }
+  .card .actions .btn { padding: 8px 12px; font-size: 13px; }
+
+  /* Loading */
+  .loading { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: #05080e;
+             transition: opacity 1.2s; }
+  .loading.done { opacity: 0; pointer-events: none; }
+  .loading .box { text-align: center; color: var(--muted); }
+  .loading .title { color: var(--ink); font-size: 22px; font-weight: 600; margin-bottom: 8px; }
+  .bar { width: 220px; height: 4px; border-radius: 4px; background: rgba(255,255,255,0.1); margin: 14px auto 0; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.3s; }
+  .busy { position: fixed; top: 86px; left: 50%; transform: translateX(-50%); z-index: 5; font-size: 13.5px; color: var(--muted);
+          background: var(--panel); padding: 6px 12px; border-radius: 8px; }
+
+  .credits { position: fixed; right: 10px; bottom: 8px; z-index: 5; color: #fff; font-size: 11px;
+             text-shadow: 0 1px 2px rgba(0,0,0,0.9); text-align: right; max-width: 60vw; }
+  .credits b { font-size: 13px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) {
+    .search { top: 12px; width: calc(100% - 24px); }
+    .search input { flex: 1; width: auto; max-width: none; }
+    .card { left: 12px; right: 12px; bottom: 30px; max-width: none; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three.module.js",
+  "three/addons/": "./vendor/three-addons/",
+  "3d-tiles-renderer/three": "./vendor/3d-tiles/index.three.js",
+  "3d-tiles-renderer/three/plugins": "./vendor/3d-tiles/index.three-plugins.js"
+} }
+</script>
+</head>
+<body>
+<form class="search" id="search" autocomplete="off">
+  <input id="zip" inputmode="numeric" maxlength="5" placeholder="San Francisco zip code" list="zips" aria-label="Zip code">
+  <datalist id="zips"></datalist>
+  <button class="btn" id="go" type="submit">Go</button>
+</form>
+<div class="msg" id="msg" hidden></div>
+<div class="busy" id="busy" hidden></div>
+
+<div class="card out" id="card">
+  <div class="zip" id="cardZip"></div>
+  <div class="name" id="cardName"></div>
+  <div class="meta" id="cardMeta"></div>
+  <div class="actions"><button class="btn ghost" id="overview" type="button">← Whole city</button></div>
+</div>
+
+<div class="loading" id="loading"><div class="box">
+  <div class="title">San Francisco</div>
+  <div id="loadText">Loading the 3D city…</div>
+  <div class="bar"><i id="loadBar"></i></div>
+</div></div>
+
+<div class="credits"><b>Google</b> · <span id="credits"></span><br>Zip areas: US Census Bureau (2020 ZCTAs)</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
+
