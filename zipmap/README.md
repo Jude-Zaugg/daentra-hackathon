@@ -39,11 +39,17 @@ zipmap.zips            // the 48 zips: { zip, name, city, landKm2, inCounty, lat
 
 The card at the bottom-left is where model results (estimated diabetes rate, likely-undiagnosed share) can go. Label them as estimates.
 
-## The diabetes layer (pre-computed for Hayward 94544)
+## The diabetes layer (pre-computed for 94541, 94544, 94545, 94601, 94577 and 94538)
 
-Open http://127.0.0.1:8767/#94544. A heat map is draped over the 3D city like a blanket: every roof, wall and street takes the colour of the spot it stands in, from blue (few people estimated to have diabetes living around there) to red (many, per square km). Hover anywhere in the zip for that spot's numbers and the main reasons. "What if things change?" (top right) opens the live signals and their sliders.
+Open http://127.0.0.1:8767/#94544. A heat map is draped over the 3D city like a blanket: every roof, wall and street takes the colour of the spot it stands in, from blue (a low estimated share of adults with diabetes) to dark red (a high share). Click anywhere in the zip for that spot's numbers and the main reasons. 
 
-**Where should we screen?** (left card) picks the three sites that put the most likely-undiagnosed adults within a 10-minute walk, draws the walking circles on the map and lists them. Click a site to go there. The two-minute demo script is in `DEMO.md` at the top of the project.
+The pane on the right has no dropdowns. It lists the three switches (unemployment, uninsured, food stamps) with the effect of each, the other tracked signals. The screening-site picker (sites that reach the most people, with a printable plan) is still in `layer.js` but switched off in the page; a comment there says how to bring it back.
+
+`scripts/explore_features.py` tests whether other inputs would predict better (it prints a table and changes nothing).
+
+An opening headline counts up the zip's undiagnosed estimate when the map lands (any click skips it). Colour shows the estimated rate (the share of adults nearby with diabetes, or with undiagnosed diabetes). To colour the ground between the model's spots, each point takes a distance-weighted average of its six nearest spots; this is for drawing only and plays no part in the prediction. The whole zip is coloured, sliding to dark blue where nobody lives. Colours follow rank, so the map uses the whole scale from blue to dark red; the legend gives the real range. `http://127.0.0.1:8767/#demo` shows Hayward 94541, 94544 and 94545 together, each with its border, a name tag and one shared colour scale. Clicking a spot and the "what if" switches work there too, across all three zips; a name tag moves the camera to that zip.
+
+To add a zip, add an entry to `scripts/demo_zip.py` and run the last four scripts below with the zip code as an argument. The two-minute demo script is in `DEMO.md` at the top of the project.
 
 How the draping works: `layer.js` draws the heat map on a hidden canvas and adds a few lines to the 3D city's own shader, which look up each point's colour by its position on the ground. This is the same idea as deck.gl's "drape" mode and CesiumJS imagery draping, done directly in three.js.
 
@@ -54,7 +60,7 @@ Everything shown is an estimate, and the page says so. To rebuild it, run these 
 .venv/bin/python scripts/pull_places.py          # fast food, gyms, supermarkets ... from OpenStreetMap
 .venv/bin/python scripts/pull_context.py         # tracked features: CDC, HRSA, USDA, doctor registry
 .venv/bin/python scripts/build_zip_layer.py      # census data per cell -> web/data/94544.json
-.venv/bin/python scripts/fetch_dynamic.py        # live signals from official sources -> web/data/dynamic.json
+.venv/bin/python scripts/fetch_dynamic.py        # live signals from official sources -> web/data/dynamic-94544.json
 ```
 
 - **Model:** two small XGBoost models trained on 13,843 adults with a blood test. Tested on people the model never saw: 0.753 for diabetes (age and sex alone score 0.720) and 0.671 for undiagnosed diabetes (age and sex alone: 0.634), where 0.5 is a coin flip and 1.0 is perfect.

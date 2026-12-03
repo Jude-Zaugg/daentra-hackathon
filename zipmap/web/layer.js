@@ -7,7 +7,7 @@
      food stamps, learned from the CDC NHANES blood-test survey (scripts/train_person_model.py).
    - This file mixes the two: a cell's rate = the model's answer averaged over the people who live there.
      Because that is quick arithmetic, the sliders update the whole map instantly.
-   - data/dynamic.json is the snapshot of current local signals written by scripts/fetch_dynamic.py. */
+   - data/dynamic-<zip>.json is the snapshot of current local signals written by scripts/fetch_dynamic.py. */
 import * as THREE from 'three';
 import { WGS84_ELLIPSOID } from '3d-tiles-renderer/three';
 
@@ -20,7 +20,7 @@ const num = (v) => Math.round(v).toLocaleString('en-US');
 // The classic heat-map colours, blue (few people) through green and yellow to red (many). This is Google's
 // "Turbo" scale, a rainbow designed so that equal steps in the data look like equal steps in colour.
 function turbo(t) {
-  const x = 0.1 + 0.82 * Math.min(1, Math.max(0, t));       // skip the near-black ends
+  const x = 0.12 + 0.85 * Math.min(1, Math.max(0, t));      // skip the near-black blue; run all the way to dark red
   const r = 0.13572138 + x * (4.61539260 + x * (-42.66032258 + x * (132.13108234 + x * (-152.94239396 + x * 59.28637943))));
   const g = 0.09140261 + x * (2.19418839 + x * (4.84296658 + x * (-14.18503333 + x * (4.27729857 + x * 2.82956604))));
   const b = 0.10667330 + x * (12.64194608 + x * (-60.58204836 + x * (110.36276771 + x * (-89.90310912 + x * 27.34824973))));
@@ -133,7 +133,7 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
   const heat = {
     uHeatTex: { value: null }, uHeatMat: { value: new THREE.Matrix4() }, uHeatBox: { value: new THREE.Vector4(0, 0, 1, 1) },
     uHeatOn: { value: 0 }, uHeatHover: { value: new THREE.Vector3(0, 0, 0) }, uHeatSel: { value: new THREE.Vector3(0, 0, 0) },
-    uSites: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] },   // suggested screening sites: x, y, walking radius (0 = off)   // hover: x, y in metres, z = cell radius (0 = none)
+    uSites: { value: [0, 1, 2, 3, 4].map(() => new THREE.Vector3()) },   // suggested screening sites: x, y, walking radius (0 = off)   // hover: x, y in metres, z = cell radius (0 = none)
   };
   function patch(root) {
     root.traverse((o) => {
@@ -144,20 +144,20 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
         Object.assign(sh.uniforms, heat);
         sh.vertexShader = 'uniform mat4 uHeatMat;\nvarying vec2 vHeat;\n' + sh.vertexShader.replace('#include <project_vertex>',
           '#include <project_vertex>\n  vHeat = (uHeatMat * modelMatrix * vec4(transformed, 1.0)).xy;');
-        sh.fragmentShader = 'uniform sampler2D uHeatTex; uniform vec4 uHeatBox; uniform float uHeatOn; uniform vec3 uHeatHover; uniform vec3 uHeatSel; uniform vec3 uSites[3];\nvarying vec2 vHeat;\n' +
+        sh.fragmentShader = 'uniform sampler2D uHeatTex; uniform vec4 uHeatBox; uniform float uHeatOn; uniform vec3 uHeatHover; uniform vec3 uHeatSel; uniform vec3 uSites[5];\nvarying vec2 vHeat;\n' +
           sh.fragmentShader.replace('#include <dithering_fragment>', `#include <dithering_fragment>
   if (uHeatOn > 0.0) {
     vec2 huv = (vHeat - uHeatBox.xy) / uHeatBox.zw;
     if (huv.x > 0.0 && huv.x < 1.0 && huv.y > 0.0 && huv.y < 1.0) {
       vec4 h = texture2D(uHeatTex, huv);
       float lum = dot(gl_FragColor.rgb, vec3(0.3, 0.59, 0.11));
-      gl_FragColor.rgb = mix(gl_FragColor.rgb, h.rgb * (0.5 + 0.75 * lum), h.a * uHeatOn);   // a blanket of colour that keeps the city's own light and shade
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, h.rgb * (0.68 + 0.6 * lum), h.a * uHeatOn);   // a blanket of colour that keeps the city's own light and shade
     }
     if (uHeatHover.z > 0.0) {
       float d = distance(vHeat, uHeatHover.xy) / uHeatHover.z;
       gl_FragColor.rgb += vec3(0.45) * smoothstep(0.16, 0.0, abs(d - 0.92)) + vec3(0.08) * step(d, 0.92);   // faint ring under the pointer
     }
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 5; k++) {
       if (uSites[k].z > 0.0) {
         float d = distance(vHeat, uSites[k].xy) / uSites[k].z;
         gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0), 0.95 * smoothstep(0.035, 0.0, abs(d - 1.0)) + 0.12 * step(d, 1.0));   // walking-distance circle
@@ -169,7 +169,7 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
     }
   }`);
       };
-      mat.customProgramCacheKey = () => 'heat3';
+      mat.customProgramCacheKey = () => 'heat5';
       mat.needsUpdate = true;
     });
   }
@@ -183,8 +183,8 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
   }
 
   // Where each cell sits, in metres east and north of the zip centre (the same frame the shader uses).
-  let local = null, box = null, outline = null, frame = null;
-  function place(ring) {
+  let local = null, box = null, outlines = null, frame = null;
+  function place(rings) {
     const tiles = getTiles(), g = tiles.group.matrixWorld, [lat0, lng0] = data.center, v = new THREE.Vector3();
     frame = WGS84_ELLIPSOID.getEastNorthUpFrame(rad(lat0), rad(lng0), 0, new THREE.Matrix4()).premultiply(g);
     heat.uHeatMat.value.copy(frame).invert();
@@ -192,159 +192,177 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       WGS84_ELLIPSOID.getCartographicToPosition(rad(c.lat), rad(c.lng), 0, v).applyMatrix4(g).applyMatrix4(heat.uHeatMat.value);
       return [v.x, v.y];
     });
-    outline = ring.map(([lng, lat]) => {
+    outlines = rings.map((ring) => ring.map(([lng, lat]) => {
       WGS84_ELLIPSOID.getCartographicToPosition(rad(lat), rad(lng), 0, v).applyMatrix4(g).applyMatrix4(heat.uHeatMat.value);
       return [v.x, v.y];
-    });
-    const pad = 60, xs = outline.map((p) => p[0]), ys = outline.map((p) => p[1]);
+    }));
+    const pad = 60, xs = outlines.flat().map((p) => p[0]), ys = outlines.flat().map((p) => p[1]);
     box = [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) - Math.min(...xs) + 2 * pad, Math.max(...ys) - Math.min(...ys) + 2 * pad];
+    PX_M = Math.max(8, Math.ceil(Math.max(box[2], box[3]) / 1300));      // coarser pixels when several zips share one picture
+    knn = null;
     heat.uHeatBox.value.set(...box);
   }
 
-  // The heat map: each cell spreads its estimated people into a soft blob about 250 m wide and the blobs add up,
-  // so the colour at any point is "how many people with diabetes live around here". Places where nobody lives
-  // (factories, parks) come out blue. The picture is cut to the zip's outline, then draped over the city.
-  const KERNEL_M = 250, PX_M = 8;                 // blob radius, and metres per canvas pixel
+  // The heat map. Colour shows the RATE: of the adults living around a point, what share is estimated to have
+  // diabetes (or undiagnosed diabetes).
+  // Drawing only, not prediction: the model gives one rate per cell (a spot about 200 m across). To colour the ground
+  // between cells, every point takes an average of its K nearest cells, with closer cells and cells with more adults
+  // counting more ("nearest neighbours", inverse-distance weighting). That fills the gaps and makes colours grade into
+  // each other. Where the nearest lived-in cell is far away (factories, hills, water) the colour slides to the darkest
+  // blue, so the whole zip is covered.
+  // Colours follow rank: lived-in places are ordered from the lowest rate to the highest and the colour follows that
+  // order, so every colour from blue to dark red is used. Zips on screen together share one ranking.
+  const K = 6, COARSE = 3, SOFT_M = 70, NEAR_M = 170, FAR_M = 320, STEPS = 256, SKEW = 1.1;
+  let PX_M = 8;                                   // metres per canvas pixel; neighbours are worked out every COARSE pixels
   const canvas = document.createElement('canvas'), field = document.createElement('canvas');
-  let scale = null;                               // the red end of the scale, fixed at the census baseline
-  function density(rates) {
-    const w = field.width = Math.ceil(box[2] / PX_M), h = field.height = Math.ceil(box[3] / PX_M);
-    const acc = new Float32Array(w * h), kr = KERNEL_M / PX_M, n = Math.ceil(kr);
-    const kern = [];
-    for (let dy = -n; dy <= n; dy++) for (let dx = -n; dx <= n; dx++) {
-      const d = Math.hypot(dx, dy) / kr;
-      if (d < 1) kern.push([dx, dy, (1 - d * d) ** 2]);
-    }
-    const ksum = kern.reduce((t, k) => t + k[2], 0) * PX_M * PX_M / 1e6;      // so values are people per square km
-    data.cells.forEach((c, i) => {
-      const px = Math.round((local[i][0] - box[0]) / PX_M), py = Math.round((box[1] + box[3] - local[i][1]) / PX_M), v = c.adults * rates[i] / ksum;
-      for (const [dx, dy, k] of kern) {
-        const x = px + dx, y = py + dy;
-        if (x >= 0 && x < w && y >= 0 && y < h) acc[y * w + x] += v * k;
+  let scale = null;                               // the ranking behind the colours, fixed at the census baseline
+  let knn = null;                                 // for each grid point: its K nearest cells, their weights, and how lived-in it is
+  function neighbours() {
+    if (knn) return knn;
+    const cw = Math.ceil(box[2] / PX_M / COARSE), ch = Math.ceil(box[3] / PX_M / COARSE), n = cw * ch, step = PX_M * COARSE;
+    const idx = new Int32Array(n * K), wt = new Float32Array(n * K), strength = new Float32Array(n), bi = new Int32Array(K), bd = new Float64Array(K);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const wx = box[0] + (x + 0.5) * step, wy = box[1] + box[3] - (y + 0.5) * step;
+      bd.fill(Infinity);
+      for (let c = 0; c < local.length; c++) {
+        const d = (local[c][0] - wx) ** 2 + (local[c][1] - wy) ** 2;
+        if (d >= bd[K - 1]) continue;
+        let k = K - 1;
+        while (k > 0 && bd[k - 1] > d) { bd[k] = bd[k - 1]; bi[k] = bi[k - 1]; k--; }      // keep the K closest, in order
+        bd[k] = d; bi[k] = c;
       }
-    });
-    return acc;
+      const at = (y * cw + x) * K, nearest = Math.sqrt(bd[0]);
+      let sum = 0;
+      for (let k = 0; k < K; k++) { idx[at + k] = bi[k]; sum += wt[at + k] = data.cells[bi[k]].adults / (bd[k] + SOFT_M * SOFT_M); }
+      for (let k = 0; k < K; k++) wt[at + k] /= sum;
+      strength[y * cw + x] = 1 - clamp((nearest - NEAR_M) / (FAR_M - NEAR_M), 0, 1);
+    }
+    return (knn = { cw, ch, idx, wt, strength });
+  }
+  function smooth(rates) {                        // the neighbour-averaged rate at every grid point
+    const { cw, ch, idx, wt } = neighbours(), out = new Float32Array(cw * ch);
+    for (let p = 0; p < out.length; p++) { let v = 0; for (let k = 0; k < K; k++) v += wt[p * K + k] * rates[idx[p * K + k]]; out[p] = v; }
+    return out;
   }
   function setScale() {
-    const top = (rates) => { const a = Array.from(density(rates)).filter((v) => v > 0).sort((x, y) => x - y); return a[Math.floor(0.985 * (a.length - 1))]; };
-    scale = { diabetes: top(base.dm), undiagnosed: top(base.un) };
+    const ranks = (rates) => {
+      const v = smooth(rates), a = [];
+      for (let p = 0; p < v.length; p++) if (knn.strength[p] > 0.5) a.push(v[p]);
+      a.sort((x, y) => x - y);
+      return Float32Array.from({ length: STEPS }, (_, k) => a[Math.floor(k / (STEPS - 1) * (a.length - 1))]);
+    };
+    scale = { diabetes: ranks(base.dm), undiagnosed: ranks(base.un) };
   }
   function paint() {
     if (!local) return;
     if (!scale) setScale();
-    const acc = density(metric === 'diabetes' ? now.dm : now.un), w = field.width, h = field.height, max = scale[metric];
-    const fctx = field.getContext('2d'), img = fctx.createImageData(w, h), px = img.data;
-    for (let i = 0; i < acc.length; i++) {
-      const c = LUT[Math.min(255, Math.round(255 * Math.sqrt(acc[i] / max)))];     // square root: more colour steps at the low end
-      px[i * 4] = c[0]; px[i * 4 + 1] = c[1]; px[i * 4 + 2] = c[2]; px[i * 4 + 3] = 255;
+    const v = smooth(metric === 'diabetes' ? now.dm : now.un), { cw, ch, strength } = knn, q = scale[metric];
+    field.width = cw; field.height = ch;
+    const fctx = field.getContext('2d'), img = fctx.createImageData(cw, ch), px = img.data;
+    for (let p = 0; p < v.length; p++) {
+      let lo = 0, hi = STEPS - 1;                       // where this rate falls in the ranking
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (q[mid] < v[p]) lo = mid + 1; else hi = mid; }
+      const c = LUT[Math.round(255 * (lo / (STEPS - 1)) ** SKEW * strength[p])];
+      px[p * 4] = c[0]; px[p * 4 + 1] = c[1]; px[p * 4 + 2] = c[2]; px[p * 4 + 3] = 255;
     }
     fctx.putImageData(img, 0, 0);
-    // Scale up smoothly and keep only what is inside the zip outline.
+    // Scale up smoothly and keep only what is inside the zip outlines.
     const S = 3, ctx = canvas.getContext('2d');
-    canvas.width = w * S; canvas.height = h * S;
-    ctx.beginPath();
-    outline.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo']((x - box[0]) / PX_M * S, (box[1] + box[3] - y) / PX_M * S));
-    ctx.closePath(); ctx.clip();
+    canvas.width = Math.ceil(box[2] / PX_M) * S; canvas.height = Math.ceil(box[3] / PX_M) * S;
+    const trace = () => { ctx.beginPath(); for (const o of outlines) { o.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo']((x - box[0]) / PX_M * S, (box[1] + box[3] - y) / PX_M * S)); ctx.closePath(); } };
+    ctx.save();
+    trace(); ctx.clip();
     ctx.imageSmoothingQuality = 'high';
     ctx.globalAlpha = 0.8;
-    ctx.drawImage(field, 0, 0, w * S, h * S);
+    ctx.drawImage(field, 0, 0, cw * COARSE * S, ch * COARSE * S);
+    ctx.restore();
+    // A soft red line along every zip boundary, painted onto the ground.
+    trace();
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(255, 59, 59, 0.22)'; ctx.lineWidth = (outlines.length > 1 ? 30 : 20) / PX_M * S; ctx.stroke();      // a soft glow
+    ctx.strokeStyle = 'rgba(255, 90, 90, 0.4)'; ctx.lineWidth = (outlines.length > 1 ? 10 : 7) / PX_M * S; ctx.stroke();        // with a thin, faint core
     heat.uHeatTex.value?.dispose();
     heat.uHeatTex.value = new THREE.CanvasTexture(canvas);
     heat.uHeatTex.value.anisotropy = 4;
   }
 
   // ---------------------------------------------------------------- panels
+  // The overview of several zips: one line per zip on the card. Clicking a line moves the camera to that zip; all zips stay on screen.
+  function renderParts() {
+    const el = $('zipList');
+    el.hidden = !data.multi;
+    if (!data.multi) return;
+    el.innerHTML = data.parts.map((p) => {
+      let a = 0, un = 0;
+      for (let i = p.from; i < p.to; i++) { a += data.cells[i].adults; un += data.cells[i].adults * now.un[i]; }
+      return `<button type="button" data-zip="${p.zip}"><span><b>${p.name}</b> ${p.zip}</span><span><b>${num(un)}</b> undiagnosed</span></button>`;
+    }).join('');
+    el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => dispatchEvent(new CustomEvent('zipmap:focus', { detail: b.dataset.zip }))));
+  }
   function renderCard() {
+    renderParts();
     const d = now.dmN - base.dmN, du = now.unN - base.unN, changed = Math.abs(d) >= 0.5 || Math.abs(du) >= 0.5;
     const sign = (v) => (Math.round(v) >= 0 ? '+' : '−') + num(Math.abs(v));
     $('stats').innerHTML = `
       <div class="stat"><b>${num(now.dmN)}</b><span>adults estimated to have diabetes (${pct(now.dmN / now.adults)})</span></div>
-      <div class="stat"><b>${num(now.unN)}</b><span>of them likely don't know it yet</span></div>
+      <div class="stat key"><b>${num(now.unN)}</b><span>of them likely don't know it yet</span></div>
       <div class="delta" ${changed ? '' : 'hidden'}>With your settings: ${sign(d)} with diabetes, ${sign(du)} undiagnosed.</div>`;
-    $('legendHi').textContent = `${(Math.round(scale[metric] / 100) * 100).toLocaleString('en-US')}+ per km²`;
-    $('legendMid').textContent = metric === 'diabetes' ? 'estimated people with diabetes' : 'estimated undiagnosed people';
+    $('legendLo').textContent = pct(scale[metric][5]); $('legendHi').textContent = pct(scale[metric][STEPS - 6]);
+    $('legendMid').textContent = `Estimated share of adults ${metric === 'diabetes' ? 'with diabetes' : 'with undiagnosed diabetes'}`;
   }
 
   // The information panel for the spot you clicked. Sections stay open or closed as you click around.
-  const openGroups = new Set(['life']);
+  const zipAvg = (k) => {
+    let sum = 0, w = 0;
+    data.cells.forEach((x) => { const v = x.track && x.track[k]; if (v != null) { sum += v * x.adults; w += x.adults; } });
+    return w ? sum / w : null;
+  };
   function renderArea() {
     const el = $('area'), i = selected;
     el.hidden = i < 0;
     if (i < 0) return;
     const c = data.cells[i], m = now.mix[i], ref = now.ref, zipDm = now.dmN / now.adults, zipUn = now.unN / now.adults;
-    const parts = explain(i, metric); parts.pop();
+    const mk = metric;
+    const parts = explain(i, mk); parts.pop();
     parts.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
     const span = Math.max(0.002, ...parts.map((p) => Math.abs(p.value)));
     const rows = parts.map((p) => {
       const w = Math.abs(p.value) / span * 50, pts = p.value * 100;
       return `<div class="why"><span>${p.label}</span><i><u class="${p.value >= 0 ? 'up' : 'down'}" style="width:${w.toFixed(1)}%;${p.value >= 0 ? 'left:50%' : 'right:50%'}"></u></i><em>${Math.abs(pts) < 0.05 ? '' : pts > 0 ? '+' : '−'}${Math.abs(pts).toFixed(1)}</em></div>`;
     }).join('');
-    // A few plain facts about who lives here, next to the zip as a whole.
-    const over60 = (x) => x.agesex.slice(8).reduce((t, v) => t + v, 0);
-    const unins = (x) => { let w = 0, u = 0; for (let k = 0; k < WORKING_AGE; k++) { const sh = x.agesex[k * 2] + x.agesex[k * 2 + 1]; w += sh; u += sh * (1 - x.ins[k]); } return u / w; };
-    const races = data.model.factors.find((f) => f.key === 'race').labels, top = m.race.indexOf(Math.max(...m.race));
-    const facts = [
-      ['Aged 60 or older', over60(m), over60(ref)], ['No high school diploma', m.edu[0], ref.edu[0]],
-      ['Income under twice the poverty line', m.pov[0] + m.pov[1], ref.pov[0] + ref.pov[1]], ['Uninsured (under 70)', unins(m), unins(ref)],
-      ['On food stamps', m.snap, ref.snap],
-    ].map(([label, v, z]) => `<tr><td>${label}</td><td>${pct(v, 0)}</td><td>${pct(z, 0)}</td></tr>`).join('');
     // The tracked neighbourhood features: this spot next to the zip as a whole. Context only, not model inputs.
-    const t = c.track || {}, ctx = data.context, zipAvg = (k) => {
-      let sum = 0, w = 0;
-      data.cells.forEach((x) => { const v = x.track && x.track[k]; if (v != null) { sum += v * x.adults; w += x.adults; } });
-      return w ? sum / w : null;
-    };
+    const t = c.track || {};
     const show = (v, f) => (v == null ? 'n/a' : f(v));
     const share = (label, k) => `<tr><td>${label}</td><td>${show(t[k], (v) => pct(v, 0))}</td><td>${show(zipAvg(k), (v) => pct(v, 0))}</td></tr>`;
-    const count = (label, pair, total) => `<tr><td>${label}</td><td>${pair ? pair[0] : 'n/a'}</td><td>${total ?? ''}</td></tr>`;
     const km = (m) => (m == null ? 'none found' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
-    const head = (a, b) => `<tr><th></th><th>${a}</th><th>${b}</th></tr>`;
-    const groups = [
-      ['who', 'Who lives here', `<table class="facts">${head('Here', 'Zip')}${facts}
-        <tr><td>Largest group</td><td colspan="2">${races[top]} (${pct(m.race[top], 0)})</td></tr></table>`, 'US Census, ACS 2020–24'],
-      ['life', 'Sleep, loneliness, checkups, obesity', `<table class="facts">${head('Here', 'Zip')}
-        ${share('Sleep under 7 hours', 'sleep')}${share('Feel lonely', 'lonely')}${share('Lack reliable transport', 'transport')}
-        ${share('Routine checkup in the past year', 'checkup')}${share('Uninsured, ages 18–64', 'uninsured')}${share('Obesity', 'obesity')}</table>`,
-        'CDC PLACES. These are CDC estimates for the census tract, not counts.'],
-      ['barriers', 'Barriers to getting tested', `<table class="facts">${head('Here', 'Zip')}
-        ${share('Households with no car', 'nocar')}${share('Households with limited English', 'lep')}${share('Households with no internet', 'nonet')}</table>`,
-        'US Census, ACS 2020–24, block group'],
-      ['care', 'Doctors and low-cost care', ctx ? `<table class="facts">${head('', '')}
-        <tr><td>Nearest health center site</td><td colspan="2">${km(t.health_center && t.health_center[1])}</td></tr>
-        <tr><td>Health center sites in the zip</td><td colspan="2">${ctx.health_centers.length}</td></tr>
-        <tr><td>Primary-care doctors in the zip</td><td colspan="2">${ctx.clinicians.primary_care}</td></tr>
-        <tr><td>Diabetes specialists in the zip</td><td colspan="2">${ctx.clinicians.endocrinology}</td></tr>
-        <tr><td>Primary-care shortage designation</td><td colspan="2">${ctx.shortage_areas.length ? ctx.shortage_areas.length + ' in or near the zip' : 'none'}</td></tr></table>` : 'Not loaded.',
-        'HRSA (health centers, shortage areas); CMS NPI Registry (doctors with a practice address in the zip)'],
-      ['food', 'Food and exercise nearby', `<table class="facts">${head(`${data.nearM} m`, 'Zip')}
-        ${count('Fast-food outlets', c.near.fast_food)}${count('Gyms', c.near.gym)}
-        ${count('Convenience stores', t.convenience, ctx && ctx.food_stores.convenience)}${count('Dollar stores', t.dollar, ctx && ctx.food_stores.dollar)}
-        ${count('Supermarkets', t.supermarket, ctx && ctx.food_stores.supermarket)}</table>`,
-        'Stores: USDA food-stamp retailer list. Fast food and gyms: OpenStreetMap (volunteer-made, may miss some).'],
-      ['air', 'Air pollution', `<table class="facts">${head('Here', 'Zip')}
-        <tr><td>Fine particles (PM2.5), yearly average</td><td>${show(t.pm25, (v) => v.toFixed(1))}</td><td>${show(zipAvg('pm25'), (v) => v.toFixed(1))}</td></tr></table>`,
-        'CDC tracking network, µg/m³, 2022. The US annual standard is 9.'],
-    ];
+    const tracked = `<table class="facts"><tr><th></th><th>Here</th><th>${data.multi ? 'All 3 zips' : 'Zip'}</th></tr>
+      ${share('Routine checkup in the past year', 'checkup')}${share('Obesity', 'obesity')}
+      ${share('Households with limited English', 'lep')}${share('Households with no car', 'nocar')}
+      <tr><td>Fast-food outlets within ${data.nearM} m</td><td colspan="2">${c.near.fast_food ? c.near.fast_food[0] : 'n/a'}</td></tr>
+      <tr><td>Nearest health center</td><td colspan="2">${km(t.health_center && t.health_center[1])}</td></tr></table>`;
     el.innerHTML = `
       <button type="button" class="close" id="areaClose" aria-label="Close">×</button>
-      <h2>Selected area</h2>
+      <span class="label">Selected spot${c.zip ? ` · ${c.zip}` : ''}</span>
       <div class="lead">About ${num(c.adults)} adults live in this spot (${num(c.pop)} residents)</div>
       <div class="pair">
-        <div><b>${pct(now.dm[i])}</b><span>estimated to have diabetes<br>≈ ${num(c.adults * now.dm[i])} people · zip ${pct(zipDm)}</span></div>
-        <div><b>${pct(now.un[i])}</b><span>likely undiagnosed<br>≈ ${num(c.adults * now.un[i])} people · zip ${pct(zipUn)}</span></div>
+        <div><b>${pct(now.dm[i])}</b><span>estimated to have diabetes<br>≈ ${num(c.adults * now.dm[i])} people · ${data.multi ? 'all 3 zips' : 'zip'} ${pct(zipDm)}</span></div>
+        <div><b>${pct(now.un[i])}</b><span>likely undiagnosed<br>≈ ${num(c.adults * now.un[i])} people · ${data.multi ? 'all 3 zips' : 'zip'} ${pct(zipUn)}</span></div>
       </div>
-      <h3>Why ${metric === 'diabetes' ? 'diabetes' : 'undiagnosed diabetes'} is ${now[metric === 'diabetes' ? 'dm' : 'un'][i] >= (metric === 'diabetes' ? zipDm : zipUn) ? 'higher' : 'lower'} here than in the rest of the zip</h3>
-      <div class="sMeta">Percentage points each factor adds or removes</div>${rows}
-      <h3>What we track here</h3>
-      ${groups.map(([key, title, body, src]) => `<details class="grp" data-key="${key}" ${openGroups.has(key) ? 'open' : ''}><summary>${title}</summary>${body}<div class="sMeta">${src}</div></details>`).join('')}
-      <div class="stamp">The estimate comes from the model. The tracked features are shown for context; the model does not use them.</div>`;
-    el.querySelectorAll('details.grp').forEach((d) => d.addEventListener('toggle', () => { openGroups[d.open ? 'add' : 'delete'](d.dataset.key); }));
+      <h3>Why ${mk === 'diabetes' ? 'diabetes' : 'undiagnosed diabetes'} is ${now[mk === 'diabetes' ? 'dm' : 'un'][i] >= (mk === 'diabetes' ? zipDm : zipUn) ? 'higher' : 'lower'} here than ${data.multi ? 'across the three zips' : 'in the rest of the zip'}</h3>
+      <div class="sMeta">Percentage points each factor adds (red) or removes (blue)</div>
+      ${rows}
+      <h3>Also tracked here</h3>
+      ${tracked}
+      <div class="stamp">Context only; these do not change the estimate. Sources: CDC PLACES (estimates), US Census, HRSA, OpenStreetMap.</div>`;
     $('areaClose').addEventListener('click', () => select(-1));
   }
   function select(i) {
     selected = i;
     if (i >= 0) heat.uHeatSel.value.set(local[i][0], local[i][1], data.hexRadiusM * 1.15); else heat.uHeatSel.value.z = 0;
     renderArea();
+    // Bring the panel into view if the open dropdowns have pushed it below the screen.
+    const el = $('area');
+    if (i >= 0 && el.getBoundingClientRect().top > innerHeight - 200) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   // The zip-wide level of each adjustable input at the census baseline, so sliders can show real units.
@@ -359,106 +377,209 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
   }
 
   const SHORT = { unemp: 'Unemployment', unins: 'Uninsured', snap: 'On food stamps' };
+  // What each switch does to the zip's totals on its own, shown under its slider.
+  let effectRows = [];
+  function renderEffects() {
+    const sign = (v) => (Math.round(v) === 0 ? 'no change in' : (v > 0 ? '+' : '−') + num(Math.abs(v)));
+    for (const { input, el } of effectRows) {
+      if (adjust[input] === 1) { el.textContent = 'Drag to test.'; continue; }
+      const solo = run({ unemp: 1, unins: 1, snap: 1, [input]: adjust[input] });
+      el.innerHTML = `Effect: <b>${sign(solo.dmN - base.dmN)}</b> people with diabetes, <b>${sign(solo.unN - base.unN)}</b> undiagnosed`;
+    }
+  }
   function renderSignals() {
     const levels = zipLevels(), box = $('signalList'), more = $('signalMore');
-    box.innerHTML = ''; more.innerHTML = '';
+    box.innerHTML = ''; more.innerHTML = ''; effectRows = [];
     for (const s of dynamic.signals) {
       const row = document.createElement('div');
       row.className = 'signal';
-      const src = `<a href="${s.url}" target="_blank" rel="noopener" title="${s.geography} · ${s.note}">${s.publisher}</a>`;
       if (!s.input) {
-        row.innerHTML = `<div class="sHead"><b>${s.label}</b><span class="sVal">${s.display}</span></div><div class="sMeta">${s.period} · ${src}</div>`;
+        row.title = `${s.geography} · ${s.period} · ${s.publisher}`;
+        row.innerHTML = `<div class="sHead"><span>${s.label}</span><span class="sVal">${s.display}</span></div>`;
         more.appendChild(row);
         continue;
       }
       const lvl = levels[s.input], cur = lvl * s.ratio, max = Math.max(cur, lvl) * 3 + 0.02;
-      row.innerHTML = `<div class="sHead"><label><input type="checkbox"><b>${SHORT[s.input]}</b></label><span class="sVal">${s.display}</span></div>
-        <div class="sMeta">${s.period} · ${src}</div>
-        <div class="sSlide" hidden><input type="range" min="0" max="${max.toFixed(4)}" step="0.001" value="${cur.toFixed(4)}" title="${s.effect}"><output></output></div>`;
+      row.innerHTML = `<div class="sHead"><label><input type="checkbox"><b>${SHORT[s.input]}</b></label><span class="sVal" title="${s.geography}, ${s.period}">${s.display}</span></div>
+        <div class="sSlide" hidden><input type="range" min="0" max="${max.toFixed(4)}" step="0.001" value="${cur.toFixed(4)}" title="${s.effect}"><output></output>
+          <div class="sEffect"></div></div>`;
+      effectRows.push({ input: s.input, el: row.querySelector('.sEffect') });
       const cb = row.querySelector('input[type=checkbox]'), range = row.querySelector('input[type=range]'), out = row.querySelector('output');
       const apply = () => {
         // Untouched slider = exactly the latest official ratio (avoids rounding from the slider's steps).
         adjust[s.input] = !cb.checked ? 1 : Math.abs(range.value - cur) < 0.0006 ? s.ratio : range.value / lvl;
-        out.textContent = `${pct(+range.value)} in this zip (was ${pct(lvl)} in the 2020–24 census)`;
+        out.textContent = `${pct(+range.value)} · census ${pct(lvl)}`;
         row.querySelector('.sSlide').hidden = !cb.checked;
         refresh();
       };
       cb.addEventListener('change', apply); range.addEventListener('input', apply);
       box.appendChild(row);
     }
-    $('signalStamp').textContent = `Official figures, fetched ${dynamic.fetched.slice(0, 10)}.`;
+    const seen = new Set();
+    $('signalStamp').innerHTML = 'Sources: ' + dynamic.signals.filter((s) => !seen.has(s.publisher.split(',')[0]) && seen.add(s.publisher.split(',')[0]))
+      .map((s) => `<a href="${s.url}" target="_blank" rel="noopener">${s.publisher.split(',')[0]}</a>`).join(', ') + `. Fetched ${dynamic.fetched.slice(0, 10)}.`;
   }
 
   function renderModelNote() {
     const m = data.model.metrics, t = m.targets;
-    // Cross-check: our diagnosed share (all diabetes minus undiagnosed) next to the CDC's own estimate for the same tracts.
-    let cdc = 0, w = 0;
-    data.cells.forEach((c) => { if (c.track && c.track.dx != null) { cdc += c.track.dx * c.adults; w += c.adults; } });
-    const check = w ? `<p><b>Cross-check.</b> Our estimate of <i>diagnosed</i> diabetes in this zip is ${pct((base.dmN - base.unN) / base.adults)} of adults 20+.
-      The CDC's separate estimate (PLACES, adults 18+) is ${pct(cdc / w)}. The two use different methods and should be near each other, not identical.</p>` : '';
     $('modelNote').innerHTML = `
-      <p>These are estimates, not patient counts. A model learned from ${num(m.n_adults)} adults in the CDC's NHANES survey, who had blood drawn,
-      how diabetes varies with age, sex, race/ethnicity, income, education, insurance, work and food stamps. We apply it to the Census description of who lives in each spot.</p>
-      <p>Tested on people it never saw (0.5 = coin flip, 1.0 = perfect): diabetes <b>${t.diabetes.model.auc}</b> vs ${t.diabetes.baseline_age_sex.auc} for age and sex alone;
-      undiagnosed <b>${t.undiagnosed.model.auc}</b> vs ${t.undiagnosed.baseline_age_sex.auc}.</p>
-      <p>Nobody publishes undiagnosed diabetes by neighbourhood, so the map cannot be checked locally. Nearby places are context only.
-      The sliders show what the model expects for a neighbourhood with that profile, not what a layoff would cause.</p>${check}`;
+      <p>Estimates, not patient counts.</p>
+      <p>A model learned from ${num(m.n_adults)} adults in the CDC's blood-test survey, applied to Census data on who lives here.</p>
+      <p>Tested on people it never saw: <b>${t.diabetes.model.auc}</b> for diabetes and <b>${t.undiagnosed.model.auc}</b> for undiagnosed, against ${t.diabetes.baseline_age_sex.auc} and ${t.undiagnosed.baseline_age_sex.auc} for age and sex alone (1.0 is perfect).</p>`;
   }
 
   // ---------------------------------------------------------------- where should we screen?
-  // Pick three sites so that as many likely-undiagnosed adults as possible live within a 10-minute walk (800 m)
+  // Pick sites so that as many likely-undiagnosed adults as possible live within a 10-minute walk (800 m)
   // of one of them. Method: take the spot that reaches the most people, set those people aside, repeat.
-  const WALK_M = 800;
-  let sitesOn = false, sites = [];
-  function pickSites() {
-    const n = local.length, left = data.cells.map((c, i) => c.adults * now.un[i]), out = [];
-    for (let k = 0; k < 3; k++) {
+  // The user can change how many sites there are and drag any pin to a spot of their own.
+  const WALK_M = 800, MAX_SITES = 5;
+  let sitesOn = false, sites = [], siteCount = 3, manual = null, pins = [];
+  const within = (i, j) => (local[i][0] - local[j][0]) ** 2 + (local[i][1] - local[j][1]) ** 2 <= WALK_M * WALK_M;
+  function bestCells(count, start = []) {
+    const n = local.length, left = data.cells.map((c, i) => c.adults * now.un[i]), out = start.slice(0, count);
+    for (const s of out) for (let j = 0; j < n; j++) if (within(s, j)) left[j] = 0;
+    while (out.length < count) {
       let best = -1, bestSum = 0;
       for (let i = 0; i < n; i++) {
         let sum = 0;
-        for (let j = 0; j < n; j++) if (left[j] && (local[i][0] - local[j][0]) ** 2 + (local[i][1] - local[j][1]) ** 2 <= WALK_M * WALK_M) sum += left[j];
+        for (let j = 0; j < n; j++) if (left[j] && within(i, j)) sum += left[j];
         if (sum > bestSum) { bestSum = sum; best = i; }
       }
       if (best < 0) break;
-      let all = 0;
-      for (let j = 0; j < n; j++) if ((local[best][0] - local[j][0]) ** 2 + (local[best][1] - local[j][1]) ** 2 <= WALK_M * WALK_M) { all += data.cells[j].adults * now.dm[j]; left[j] = 0; }
-      out.push({ cell: best, undiagnosed: bestSum, diabetes: all, z: groundAt(data.cells[best].lat, data.cells[best].lng, 0) });
+      for (let j = 0; j < n; j++) if (within(best, j)) left[j] = 0;
+      out.push(best);
     }
     return out;
   }
-  function renderSites() {
-    const el = $('sites');
-    el.hidden = !sitesOn;
-    $('screenBtn').textContent = sitesOn ? 'Hide screening sites' : 'Where should we screen?';
-    $('pins').innerHTML = '';
-    heat.uSites.value.forEach((v) => { v.z = 0; });
-    if (!sitesOn || !local) return;
-    sites = pickSites();
-    sites.forEach((s, k) => {
-      heat.uSites.value[k].set(local[s.cell][0], local[s.cell][1], WALK_M);
-      const pin = document.createElement('div');
-      pin.className = 'pin'; pin.textContent = k + 1;
-      $('pins').appendChild(pin); s.pin = pin;
+  // What each site reaches. `added` counts only people no earlier site already reaches, so the total has no double counting.
+  function measure(cells) {
+    const n = local.length, left = data.cells.map((c, i) => c.adults * now.un[i]);
+    return cells.map((cell) => {
+      const s = { cell, added: 0, adults: 0, un: 0, dm: 0, nocar: 0, lep: 0, nonet: 0, w: 0 };
+      for (let j = 0; j < n; j++) {
+        if (!within(cell, j)) continue;
+        const c = data.cells[j], t = c.track;
+        s.added += left[j]; left[j] = 0;
+        s.adults += c.adults; s.un += c.adults * now.un[j]; s.dm += c.adults * now.dm[j];
+        if (t && t.nocar != null) { s.nocar += t.nocar * c.adults; s.lep += (t.lep || 0) * c.adults; s.nonet += (t.nonet || 0) * c.adults; s.w += c.adults; }
+      }
+      s.z = groundAt(data.cells[cell].lat, data.cells[cell].lng, 0);
+      return s;
     });
-    const reached = sites.reduce((t, s) => t + s.undiagnosed, 0);
-    const km = (m) => (m == null ? 'none nearby' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
+  }
+  let dragging = -1;
+  function makePin(k) {
+    const pin = document.createElement('div');
+    pin.className = 'pin'; pin.textContent = k + 1; pin.title = 'Drag to move this site. Click for its screening plan.';
+    let moved = false, queued = null;
+    pin.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); try { pin.setPointerCapture(e.pointerId); } catch {} dragging = k; moved = false; pin.classList.add('drag'); });
+    pin.addEventListener('pointermove', (e) => {
+      if (dragging !== k) return;
+      if (queued) { queued = e; return; }
+      queued = e;
+      requestAnimationFrame(() => {
+        const ev = queued; queued = null;
+        const i = pick(ev);
+        if (dragging !== k || i < 0 || i === sites[k].cell) return;
+        moved = true; manual = sites.map((s) => s.cell); manual[k] = i; renderSites();
+      });
+    });
+    const end = () => { if (dragging !== k) return; dragging = -1; pin.classList.remove('drag'); if (!moved) openPlan(k); };
+    pin.addEventListener('pointerup', end); pin.addEventListener('pointercancel', end);
+    $('pins').appendChild(pin);
+    return pin;
+  }
+  const dist = (m) => (m == null ? 'none nearby' : m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
+  function renderSites() {
+    const el = $('sitesBody');
+    heat.uSites.value.forEach((v) => { v.z = 0; });
+    if (!el) return;
+    if (!sitesOn || !local) { pins.forEach((p) => p.remove()); pins = []; el.innerHTML = ''; return; }
+    if (manual) manual = bestCells(siteCount, manual);       // keep the user's spots; fill or trim to the chosen number
+    sites = measure(manual || bestCells(siteCount));
+    while (pins.length > sites.length) pins.pop().remove();
+    while (pins.length < sites.length) pins.push(makePin(pins.length));
+    sites.forEach((s, k) => { heat.uSites.value[k].set(local[s.cell][0], local[s.cell][1], WALK_M); s.pin = pins[k]; });
+    const reached = sites.reduce((t, s) => t + s.added, 0);
     el.innerHTML = `
-      <h2>Three places to screen</h2>
-      <div class="lead">Together they are a 10-minute walk from about <b>${num(reached)}</b> of the ${num(now.unN)} adults likely to have undiagnosed diabetes (${pct(reached / now.unN, 0)}).</div>
-      ${sites.map((s, k) => { const t = data.cells[s.cell].track || {}; return `
-        <button type="button" class="site" data-k="${k}"><span class="num">${k + 1}</span>
-          <span><b>≈ ${num(s.undiagnosed)} undiagnosed</b> within a 10-minute walk<br>
-          <small>${num(s.diabetes)} with diabetes in all · nearest health center ${km(t.health_center && t.health_center[1])}${t.nocar != null ? ` · ${pct(t.nocar, 0)} of households have no car` : ''}</small></span></button>`; }).join('')}
-      <div class="stamp">Circles on the map show the walking distance. Sites are chosen from the estimates, so treat them as places to look first, not as a final answer.</div>`;
-    el.querySelectorAll('.site').forEach((b) => b.addEventListener('click', () => {
-      const s = sites[+b.dataset.k], c = data.cells[s.cell];
-      select(s.cell); lookAt?.(c.lat, c.lng);
-    }));
+      <div class="reach"><b>${num(reached)}</b> <span>of ${num(now.unN)} undiagnosed within a 10-minute walk</span></div>
+      <div class="meter"><i style="width:${(reached / now.unN * 100).toFixed(1)}%"></i></div>
+      <div class="tools"><span>Sites</span><span class="step"><button type="button" data-d="-1" ${siteCount <= 1 ? 'disabled' : ''} aria-label="Fewer sites">−</button><b>${siteCount}</b><button type="button" data-d="1" ${siteCount >= MAX_SITES ? 'disabled' : ''} aria-label="More sites">+</button></span>
+        <button type="button" class="link" id="sitesReset" ${manual ? '' : 'hidden'}>Reset</button></div>
+`;
+    el.querySelectorAll('.step button').forEach((b) => b.addEventListener('click', () => { siteCount = clamp(siteCount + +b.dataset.d, 1, MAX_SITES); renderSites(); }));
+    $('sitesReset').addEventListener('click', () => { manual = null; renderSites(); });
+  }
+
+  // The one-page screening plan for a site: who is nearby, what a screening day should expect, what gets in the way.
+  function openPlan(k) {
+    const s = sites[k], c = data.cells[s.cell], ctx = data.context, per100 = s.un / s.adults * 100, zip100 = now.unN / now.adults * 100;
+    let hc = null;
+    for (const h of (ctx && ctx.health_centers) || []) {
+      const m = Math.hypot((h.lat - c.lat) * 111320, (h.lng - c.lng) * 111320 * Math.cos(rad(c.lat)));
+      if (!hc || m < hc.m) hc = { ...h, m };
+    }
+    let mark = null;                      // the nearest named place, so the plan says where the site is in words
+    for (const p of data.places || []) {
+      if (!p.name) continue;
+      const m = Math.hypot((p.lat - c.lat) * 111320, (p.lng - c.lng) * 111320 * Math.cos(rad(c.lat)));
+      if (m <= 1000 && (!mark || m < mark.m)) mark = { ...p, m };
+    }
+    const bars = [['nocar', 'Households with no car'], ['lep', 'Households with limited English'], ['nonet', 'Households with no internet']]
+      .map(([key, label]) => ({ key, label, here: s.w ? s[key] / s.w : null, zip: zipAvg(key) }));
+    const tips = { nocar: 'Choose a place people can reach on foot or by bus.', lep: 'Bring interpreters and translated flyers.', nonet: 'Advertise by flyer, mail and phone, not only online.' };
+    const todo = bars.filter((b) => b.here != null && b.here >= 0.1).map((b) => `<li><b>${pct(b.here, 0)}</b> of ${b.label[0].toLowerCase() + b.label.slice(1)}. ${tips[b.key]}</li>`);
+    $('plan').innerHTML = `<div class="sheet">
+      <div class="sheetHead"><span class="num">${k + 1}</span><div><span class="label">Screening plan</span><h2>Site ${k + 1} · ${data.name} ${zip}</h2></div>
+        <button type="button" class="close" id="planClose" aria-label="Close">×</button></div>
+      <div class="hero3">
+        <div><b>${num(s.adults)}</b><span>adults live within a 10-minute walk</span></div>
+        <div><b>${num(s.un)}</b><span>of them likely have diabetes and don't know it</span></div>
+        <div class="key"><b>${per100.toFixed(1)}</b><span>new cases expected per 100 adults screened<br>zip average ${zip100.toFixed(1)}${per100 >= zip100 * 1.15 ? ` · ${(per100 / zip100).toFixed(1)}× the yield` : ''}</span></div>
+      </div>
+      <h3>What gets in the way here</h3>
+      <table class="facts"><tr><th></th><th>Near this site</th><th>Zip</th></tr>
+        ${bars.map((b) => `<tr><td>${b.label}</td><td>${b.here == null ? 'n/a' : pct(b.here, 0)}</td><td>${b.zip == null ? 'n/a' : pct(b.zip, 0)}</td></tr>`).join('')}</table>
+      <h3>Plan for</h3>
+      <ul>${todo.length ? todo.join('') : '<li>No barrier here is above 10% of households.</li>'}</ul>
+      <h3>Where to send people who test positive</h3>
+      <p>${hc ? `<b>${hc.name}</b>, ${hc.address} · ${dist(hc.m)} from this site. The nearest federally funded health center.` : 'No federally funded health center site was found in this zip.'}</p>
+      <p class="where">Site location: ${mark ? `about ${dist(mark.m)} from <b>${mark.name}</b> (${(KIND_LABEL[mark.kind] || mark.kind).toLowerCase()}) · ` : ''}<a href="https://www.google.com/maps?q=${c.lat},${c.lng}" target="_blank" rel="noopener">${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}</a></p>
+      <div class="stamp">Estimates, not patient counts. Assumes the people who come resemble the adults who live nearby. Sources: CDC, US Census, HRSA.</div>
+      <div class="sheetFoot"><button type="button" class="btn" id="planPrint">Print this plan</button></div></div>`;
+    $('plan').hidden = false;
+    $('planClose').addEventListener('click', closePlan);
+    $('planPrint').addEventListener('click', () => window.print());
+  }
+  function closePlan() { $('plan').hidden = true; }
+  $('plan').addEventListener('click', (e) => { if (e.target === $('plan')) closePlan(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('plan').hidden) { closePlan(); e.stopImmediatePropagation(); } }, true);   // Escape closes the plan first, not the zip
+
+  // In the overview, a name tag floats over each zip so the three areas are easy to tell apart.
+  let tags = [];
+  function renderTags() {
+    tags.forEach((t) => t.el.remove()); tags = [];
+    if (!data || !data.multi || !local) return;
+    for (const p of data.parts) {
+      let x = 0, y = 0, w = 0;
+      for (let i = p.from; i < p.to; i++) { x += local[i][0] * data.cells[i].adults; y += local[i][1] * data.cells[i].adults; w += data.cells[i].adults; }
+      const el = document.createElement('button');
+      el.type = 'button'; el.className = 'zipTag'; el.textContent = p.zip; el.title = `Zoom to ${p.zip}`;
+      el.addEventListener('click', () => dispatchEvent(new CustomEvent('zipmap:focus', { detail: p.zip })));
+      $('pins').appendChild(el);
+      tags.push({ el, x: x / w, y: y / w });
+    }
   }
   // Keep the numbered pins over their sites as the camera moves.
   const pinPos = new THREE.Vector3();
   (function trackPins() {
     requestAnimationFrame(trackPins);
+    for (const t of tags) {
+      pinPos.set(t.x, t.y, 250).applyMatrix4(frame).project(camera);
+      const vis = pinPos.z < 1 && Math.abs(pinPos.x) < 1.1 && Math.abs(pinPos.y) < 1.1;
+      t.el.style.display = vis ? '' : 'none';
+      if (vis) t.el.style.transform = `translate(-50%, -50%) translate(${((pinPos.x + 1) / 2 * innerWidth).toFixed(1)}px, ${((1 - pinPos.y) / 2 * innerHeight).toFixed(1)}px)`;
+    }
     if (!sitesOn || !local) return;
     for (const s of sites) {
       if (!s.pin) continue;
@@ -468,12 +589,34 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       if (vis) s.pin.style.transform = `translate(${((pinPos.x + 1) / 2 * innerWidth).toFixed(1)}px, ${((1 - pinPos.y) / 2 * innerHeight).toFixed(1)}px)`;
     }
   })();
-  $('screenBtn').addEventListener('click', () => { sitesOn = !sitesOn; renderSites(); });
+  // The screening-site picker is switched off in the page for now (the team took it out of the demo). To bring it
+  // back, add this to the pane in index.html:  <input type="checkbox" id="sitesToggle"> and <div id="sitesBody"></div>
+  $('sitesToggle')?.addEventListener('change', () => { sitesOn = $('sitesToggle').checked; renderSites(); });
+
+  // ---------------------------------------------------------------- the opening headline
+  // When the map lands, one number counts up before the panels appear. Any click skips it.
+  let introTimer = 0;
+  function endIntro() {
+    clearTimeout(introTimer); removeEventListener('pointerdown', endIntro, true);
+    $('hero').classList.add('gone'); document.body.classList.remove('intro');
+  }
+  function intro() {
+    const el = $('hero'), target = base.unN, start = performance.now();
+    $('heroText').textContent = `adults in ${data.multi ? 'these three zip codes' : `${data.name} ${zip}`} likely have diabetes and don't know it`;
+    document.body.classList.add('intro'); el.hidden = false; el.classList.remove('gone');
+    (function tick(t) {
+      const k = Math.min(1, (t - start) / 1600);
+      $('heroNum').textContent = num(target * (1 - (1 - k) ** 3));
+      if (k < 1 && document.body.classList.contains('intro')) requestAnimationFrame(tick); else $('heroNum').textContent = num(target);
+    })(start);
+    introTimer = setTimeout(endIntro, 4600);
+    addEventListener('pointerdown', endIntro, true);
+  }
 
   function refresh() {
     now = run(adjust);
     paint(); renderCard(); renderSites();
-    renderArea();
+    renderArea(); renderEffects();
   }
 
   // ---------------------------------------------------------------- hover: which cell is under the pointer?
@@ -507,7 +650,10 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
   let down = null;
   renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener('pointerup', (e) => {
-    if (down && e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5 && local) select(pick(e));
+    if (down && e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5 && local) {
+      const i = pick(e);
+      select(i);
+    }
     down = null;
   });
 
@@ -528,17 +674,55 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       if (zip === code && data) return true;
       const [d, dyn] = await Promise.all([
         fetch(`./data/${code}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch('./data/dynamic.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`./data/dynamic-${code}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
       if (!d) return false;
       data = d; dynamic = dyn || { signals: [], fetched: '' }; zip = code;
-      adjust = { unemp: 1, unins: 1, snap: 1 };
+      adjust = { unemp: 1, unins: 1, snap: 1 }; manual = null; siteCount = 3;
       base = run(adjust); now = base; scale = null;
       return true;
     },
-    /** Fade the colours in (call once the camera has arrived). `ring` is the zip outline as [lng, lat] points. */
+    /** Fetch several zips and treat them as one picture (the three-zip overview). Returns false if any is missing. */
+    async loadMany(codes) {
+      const get = (u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const [all, dyns] = await Promise.all([Promise.all(codes.map((c) => get(`./data/${c}.json`))), Promise.all(codes.map((c) => get(`./data/dynamic-${c}.json`)))]);
+      if (all.some((d) => !d)) return false;
+      const cells = [], parts = [];
+      all.forEach((d, k) => { parts.push({ zip: codes[k], name: d.name, from: cells.length, to: cells.length + d.cells.length }); d.cells.forEach((c) => cells.push({ ...c, zip: codes[k] })); });
+      const mean = (k) => all.reduce((t, d) => t + d.center[k], 0) / all.length;
+      data = { ...all[0], multi: true, cells, parts, center: [mean(0), mean(1)], context: null, places: [] };
+      // The live figures for the zips together. City and county figures are the same file to file, so they are used
+      // as they are; the two figures published per zip (Medi-Cal, food stores) are added up; the air reading is the
+      // most recently fetched one. If the zips disagree on a city or county figure, that switch is left out.
+      dynamic = { signals: [], fetched: '' };
+      if (dyns.every((d) => d && d.signals)) {
+        const latest = dyns.reduce((a, b) => (b.fetched > a.fetched ? b : a));
+        const of = (d, id) => d.signals.find((x) => x.id === id);
+        dynamic.fetched = latest.fetched;
+        for (const s of dyns[0].signals) {
+          const each = dyns.map((d) => of(d, s.id));
+          if (each.some((x) => !x)) continue;
+          const where = `Zips ${codes.join(', ')}`;
+          if (s.id === 'medi_cal') {
+            const n = each.reduce((t, x) => t + x.value, 0);
+            dynamic.signals.push({ ...s, value: n, display: `${num(n)} on Medi-Cal`, geography: where });
+          } else if (s.id === 'food_stores') {
+            const count = (...kinds) => each.reduce((t, x) => t + kinds.reduce((u, k) => u + (x.value[k] || 0), 0), 0);
+            dynamic.signals.push({ ...s, display: `${count('Convenience Store')} convenience, ${count('Supermarket', 'Super Store')} supermarkets`, geography: where });
+          } else if (s.id === 'pm25') dynamic.signals.push(of(latest, 'pm25'));
+          else if (each.every((x) => x.value === s.value && x.ratio === s.ratio)) dynamic.signals.push(s);
+        }
+      }
+      zip = codes.join('+');
+      adjust = { unemp: 1, unins: 1, snap: 1 }; manual = null;
+      base = run(adjust); now = base; scale = null;
+      return true;
+    },
+    /** Fade the colours in (call once the camera has arrived). `ring` is one zip outline as [lng, lat] points, or a list of outlines. */
     show(ring) {
-      attach(); place(ring); paint(); renderCard(); renderSignals(); renderModelNote(); renderSites();
+      document.body.classList.toggle('multi', !!data.multi);
+      $('paneSub').textContent = data.multi ? 'Latest official figures, for all three zips.' : 'Latest official figures, for the whole zip.';
+      attach(); place(typeof ring[0][0] === 'number' ? [ring] : ring); paint(); renderCard(); renderSignals(); renderModelNote(); renderSites(); renderTags(); intro();
       document.body.classList.add('hasLayer');
       const start = performance.now();
       shown = true;
@@ -549,10 +733,10 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       })(start);
     },
     hide() {
-      shown = false; hover = -1; selected = -1; local = null;
+      shown = false; hover = -1; selected = -1; local = null; renderTags();
       heat.uHeatOn.value = 0; heat.uHeatHover.value.z = 0; heat.uHeatSel.value.z = 0;
-      sitesOn = false; renderSites();
-      $('area').hidden = true; document.body.classList.remove('hasLayer');
+      sitesOn = false; if ($('sitesToggle')) $('sitesToggle').checked = false; renderSites(); closePlan(); endIntro();
+      $('area').hidden = true; document.body.classList.remove('hasLayer', 'multi');
     },
     get results() { return now && { adults: now.adults, diabetes: now.dmN, undiagnosed: now.unN }; },
   };

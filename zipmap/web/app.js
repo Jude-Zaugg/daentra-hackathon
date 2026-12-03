@@ -37,7 +37,7 @@ let tiles, controls;
 let view = { ...CITY, alt: 0 };   // where the camera is, as "looking at a point from a distance"
 let flight = null;                // the glide in progress
 let orbiting = true;              // slow turn around the current place until you grab the map
-let border = null;                // the glowing wall around the current zip
+let borders = [];                 // the glowing walls: one for the current zip, or one per zip in the overview
 let current = null;               // the zip being shown
 let zips = new Map();
 let layer = null;                 // the diabetes heat map (layer.js)
@@ -101,7 +101,7 @@ const wallMaterial = new THREE.ShaderMaterial({
       float fade = pow(1.0 - h, 1.6);                          // bright at the ground, fading upward
       float base = smoothstep(0.08, 0.0, h) * 0.9;             // extra-bright line where it meets the ground
       float shimmer = 0.85 + 0.15 * sin(fAlong * 0.02 - uTime * 2.0);
-      gl_FragColor = vec4(uColor, (fade * 0.8 + base * 1.3) * shimmer);
+      gl_FragColor = vec4(uColor, (fade * 0.55 + base * 0.45) * shimmer);
     }`,
   transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
 });
@@ -121,8 +121,12 @@ function groundAt(lat, lng, fallback) {
   return WGS84_ELLIPSOID.getPositionToCartographic(hit.point.clone().applyMatrix4(g.clone().invert()), {}).height;
 }
 
-function buildBorder(z) {
-  if (border) { scene.remove(border); border.geometry.dispose(); border = null; }
+function clearBorders() {
+  for (const b of borders) { scene.remove(b); b.geometry.dispose(); }
+  borders = [];
+}
+function buildBorder(z, keep = false, tall = 1) {
+  if (!keep) clearBorders();
   // Even spacing (~25 m, wider for very large zips) so the wall hugs hills instead of cutting through them.
   const pts = [];
   const mx = 111320 * Math.cos(rad(z.lat)), my = 110540;
@@ -141,7 +145,7 @@ function buildBorder(z) {
   // Skip roof-top spikes: use the lower of each point and its neighbours, so the wall sits on the street.
   const ground = heights.map((h, i) => Math.min(h, heights[Math.max(0, i - 1)], heights[Math.min(heights.length - 1, i + 1)]));
 
-  const wallHeight = Math.min(2000, Math.max(90, z.radius * 0.09));   // taller for big rural zips seen from far away
+  const wallHeight = Math.min(2000, Math.max(90, z.radius * 0.09)) * tall;   // taller for big rural zips seen from far away
   const g = tiles.group.matrixWorld;
   const origin = WGS84_ELLIPSOID.getCartographicToPosition(rad(z.lat), rad(z.lng), 0, new THREE.Vector3()).applyMatrix4(g);
   const pos = [], up = [], along = [], index = [];
@@ -159,11 +163,12 @@ function buildBorder(z) {
   geo.setAttribute('vUp', new THREE.Float32BufferAttribute(up, 1));
   geo.setAttribute('vAlong', new THREE.Float32BufferAttribute(along, 1));
   geo.setIndex(index);
-  border = new THREE.Mesh(geo, wallMaterial);
+  const border = new THREE.Mesh(geo, wallMaterial);
   border.position.copy(origin);
   border.frustumCulled = false;
   border.renderOrder = 10;
   scene.add(border);
+  borders.push(border);
   wallMaterial.uniforms.uGrow.value = 0;
 }
 
@@ -221,7 +226,7 @@ async function showZip(code) {
   $('zip').value = code;
   $('card').classList.add('out');
   $('go').disabled = true;
-  if (border) wallMaterial.uniforms.uGrow.value = 0;
+  wallMaterial.uniforms.uGrow.value = 0;
   layer.hide();
   const target = viewFor(z);
   $('busy').hidden = false;
@@ -244,8 +249,53 @@ async function showZip(code) {
   $('go').disabled = false;
   growBorder();
   $('noLayer').hidden = !!hasLayer;
+  if (!hasLayer) $('noLayer').textContent = `Diabetes estimates are ready for ${[...zips.values()].filter((x) => x.layer).map((x) => x.zip).join(', ')} in this demo.`;
   if (hasLayer) layer.show(z.ring);
   orbiting = true;
+  return true;
+}
+
+// The overview: the three demo zips on screen together, each with its own border and one shared colour scale.
+const DEMO_ZIPS = ['94541', '94544', '94545'];     // three Hayward zips that touch each other
+async function showMany(codes = DEMO_ZIPS) {
+  const zs = codes.map((c) => zips.get(c)).filter((z) => z && z.layer);
+  if (zs.length < 2) return false;
+  const my = ++busyToken;
+  $('zip').value = '';
+  $('card').classList.add('out');
+  $('go').disabled = true;
+  wallMaterial.uniforms.uGrow.value = 0;
+  layer.hide();
+  // Frame all of them: centre on the middle and reach the furthest outline point.
+  const lat = zs.reduce((t, z) => t + z.lat, 0) / zs.length, lng = zs.reduce((t, z) => t + z.lng, 0) / zs.length;
+  const mx = 111320 * Math.cos(rad(lat)), my2 = 110540;
+  let radius = 0;
+  for (const z of zs) for (const [x, y] of z.ring) radius = Math.max(radius, Math.hypot((x - lng) * mx, (y - lat) * my2));
+  const target = { ...viewFor({ lat, lng, radius: radius * 0.85 }), heading: 55, pitch: 48 };
+  $('busy').hidden = false;
+  const [ok] = await Promise.all([
+    layer.loadMany(zs.map((z) => z.zip)),
+    preload(target, (p) => { $('busy').textContent = `Loading… ${Math.round(p * 100)}%`; }),
+  ]);
+  if (my !== busyToken) return true;
+  $('busy').hidden = true;
+  if (!ok) { $('go').disabled = false; return false; }
+  current = { zip: 'demo', multi: true };
+  clearBorders();
+  history.replaceState(null, '', '#demo');
+  await fly(target);
+  if (my !== busyToken) return true;
+  stopScouting();
+  zs.forEach((z) => buildBorder(z, true, 0.4));      // low walls, so they mark each zip without hiding the colours behind them
+  $('cardZip').textContent = '3 ZIPS';
+  $('cardName').textContent = 'Three zip codes';
+  $('cardMeta').textContent = [...new Set(zs.map((z) => z.name.split(' · ')[0]))].join(' · ') + ' · Alameda County, CA';
+  $('card').classList.remove('out');
+  $('go').disabled = false;
+  growBorder();
+  $('noLayer').hidden = true;
+  layer.show(zs.map((z) => z.ring));
+  orbiting = false;
   return true;
 }
 
@@ -328,6 +378,20 @@ el.addEventListener('wheel', (e) => {
   // Trackpad pinches arrive as many tiny steps (with ctrlKey set), so they get a bigger boost.
   zoom(Math.exp(e.deltaY * (e.ctrlKey ? 0.012 : 0.0018)));
 }, { passive: false });
+// A trackpad pinch over a panel or a pin would magnify the whole page and push the panels off screen.
+// Send it to the map instead, so pinching always zooms the map.
+addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  if (window.visualViewport && visualViewport.scale > 1.01) {     // the page is already magnified: only allow pinching back out
+    e.stopPropagation();
+    if (e.deltaY <= 0) e.preventDefault();
+    return;
+  }
+  if (e.target === el) return;
+  e.preventDefault();
+  if (!flight) { grab(); zoom(Math.exp(e.deltaY * 0.012)); }
+}, { passive: false, capture: true });
+for (const type of ['gesturestart', 'gesturechange']) addEventListener(type, (e) => e.preventDefault());   // the same, for Safari
 addEventListener('keydown', (e) => {
   if (flight || e.target.tagName === 'INPUT') return;
   const act = { ArrowLeft: () => turn(-6, 0), ArrowRight: () => turn(6, 0), ArrowUp: () => turn(0, 4), ArrowDown: () => turn(0, -4),
@@ -372,7 +436,10 @@ $('zip').addEventListener('input', () => { $('zip').value = $('zip').value.repla
 $('overview').addEventListener('click', showCity);
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && current && !flight) showCity(); });
 // Links like …/#94612 go straight to that zip (also when only the # part changes).
-addEventListener('hashchange', () => { const z = location.hash.slice(1); if (tiles && zips.has(z) && z !== current?.zip) showZip(z); });
+addEventListener('hashchange', () => { const z = location.hash.slice(1); if (!tiles || z === current?.zip) return; if (z === 'demo') showMany(); else if (zips.has(z)) showZip(z); });
+$('allBtn')?.addEventListener('click', () => showMany());     // the button is off the page; the three-zip view opens at #demo
+// In the three-zip view, a zip's name tag or its line on the card moves the camera to that zip. All three stay on screen.
+addEventListener('zipmap:focus', (e) => { const z = zips.get(e.detail); if (z && current?.multi) { orbiting = false; fly({ ...viewFor(z), heading: 55, pitch: 48 }, 1800); } });
 
 // ------------------------------------------------------------------ start
 async function start() {
@@ -418,10 +485,10 @@ async function start() {
   $('loading').classList.add('done');
 
   const fromLink = location.hash.slice(1);
-  if (zips.has(fromLink)) setTimeout(() => showZip(fromLink), 900);
+  if (fromLink === 'demo') setTimeout(() => showMany(), 900); else if (zips.has(fromLink)) setTimeout(() => showZip(fromLink), 900);
   else $('zip').focus();
 }
 start();
 
 // For teammates wiring in the model: window.zipmap.show('94612'), window.zipmap.city(), window.zipmap.zips
-window.zipmap = { show: showZip, city: showCity, get zips() { return [...zips.values()]; }, get results() { return layer?.results; } };
+window.zipmap = { show: showZip, showMany, city: showCity, get zips() { return [...zips.values()]; }, get results() { return layer?.results; } };

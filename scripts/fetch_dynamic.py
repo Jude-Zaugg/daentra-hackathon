@@ -4,7 +4,7 @@
     .venv/bin/python scripts/fetch_dynamic.py            (defaults to the zip in demo_zip.py)
 
 In the real tool this runs every time the system starts. For the demo we run it once and the page
-loads the saved snapshot (zipmap/web/data/dynamic.json), so nothing waits on the internet.
+loads the saved snapshot (zipmap/web/data/dynamic-<zip>.json), so nothing waits on the internet.
 
 Rules this script follows:
 - Every number comes straight from the publisher's own file or API, with its date and a link.
@@ -29,10 +29,10 @@ import openpyxl
 from demo_zip import DEFAULT, ZIPS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "zipmap", "web", "data", "dynamic.json")
 CACHE = os.path.join(ROOT, "data", "raw", "dynamic")
 ZIP = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
 CFG = ZIPS[ZIP]
+OUT = os.path.join(ROOT, "zipmap", "web", "data", f"dynamic-{ZIP}.json")   # one snapshot per zip
 CITY, COUNTY = CFG["city"], CFG["county_name"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 UA = {"User-Agent": "research-client"}
