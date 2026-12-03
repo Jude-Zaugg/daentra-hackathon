@@ -4,16 +4,16 @@
 
 ## Before you start
 
-1. Run `python3 zipmap/server.py` and open http://127.0.0.1:8767 (needs internet for the 3D city).
-2. Load http://127.0.0.1:8767/#demo and http://127.0.0.1:8767/#94544 once beforehand so the 3D tiles are warm, then go back to the plain address.
+1. Open https://judezaugg.github.io/zipmap/ (the hosted copy; works on any computer with internet). To run it from the code instead, run `python3 zipmap/server.py` and open http://127.0.0.1:8767.
+2. Load the page once beforehand so the 3D tiles are warm. The plain address opens on the three-zip view by itself; adding `#94544` opens one zip.
 3. Full-screen the browser.
 
 ## The script
 
 | Time | Do | Say |
 |---|---|---|
-| 0:00 | Start on the county view. | "More than one in four Americans with diabetes don't know they have it. No one publishes where those people are. A hospital deciding where to run screenings is guessing." |
-| 0:12 | Go to http://127.0.0.1:8767/#demo (keep it bookmarked or already typed in the address bar). The camera flies to Hayward and the headline counts up to 4,220. Let it finish. | "Three neighbouring zip codes in Hayward. About 4,200 adults here likely have diabetes and don't know it." |
+| 0:00 | Reload the page. It opens on the whole county for a few seconds. | "More than one in four Americans with diabetes don't know they have it. No one publishes where those people are. A hospital deciding where to run screenings is guessing." |
+| 0:12 | Nothing to click: the camera flies to Hayward by itself and the headline counts up to 4,220. Let it finish. | "Three neighbouring zip codes in Hayward. About 4,200 adults here likely have diabetes and don't know it." |
 | 0:30 | Point at the colours and the borders. | "Colour is the estimated share of adults with diabetes, from about 12% in blue to 22% in dark red. Solid dark blue is where nobody lives. The CDC's public map gives one number per census tract and only counts diagnosed cases. Ours shows the undiagnosed, block by block." |
 | 0:50 | Scroll to zoom in on a dark red area (or click a zip's name tag to move the camera there). All three zips stay on screen. | "Zoom in anywhere." |
 | 1:05 | Click a dark red spot. The panel on the right shows its numbers. | "Click a spot and see why: how much age, race, income and the rest each add or remove here, plus what we track nearby." |

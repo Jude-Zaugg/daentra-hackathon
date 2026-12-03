@@ -444,7 +444,9 @@ addEventListener('zipmap:focus', (e) => { const z = zips.get(e.detail); if (z &&
 // ------------------------------------------------------------------ start
 async function start() {
   const [{ token }, geo] = await Promise.all([
-    fetch('/api/token').then((r) => r.json()).catch(() => ({})),
+    // Local server hands out the token at /api/token; the hosted copy ships it as token.json.
+    fetch('/api/token').then((r) => (r.ok ? r.json() : Promise.reject())).catch(() =>
+      fetch('./token.json').then((r) => r.json()).catch(() => ({}))),
     fetch('./zips.json').then((r) => r.json()),
   ]);
   for (const f of geo.features) zips.set(f.properties.zip, zipInfo(f));
@@ -485,8 +487,9 @@ async function start() {
   $('loading').classList.add('done');
 
   const fromLink = location.hash.slice(1);
-  if (fromLink === 'demo') setTimeout(() => showMany(), 900); else if (zips.has(fromLink)) setTimeout(() => showZip(fromLink), 900);
-  else $('zip').focus();
+  // A plain link (no zip after the #) opens on the three-zip demo view, so the demo is one click away from nothing.
+  if (zips.has(fromLink)) setTimeout(() => showZip(fromLink), 900);
+  else setTimeout(() => showMany().then((ok) => { if (!ok) $('zip').focus(); }), 900);
 }
 start();
 
