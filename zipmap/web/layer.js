@@ -738,6 +738,6 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       sitesOn = false; if ($('sitesToggle')) $('sitesToggle').checked = false; renderSites(); closePlan(); endIntro();
       $('area').hidden = true; document.body.classList.remove('hasLayer', 'multi');
     },
-    get results() { return now && { adults: now.adults, diabetes: now.dmN, undiagnosed: now.unN }; },
+    get results() { return now && { adults: now.adults, diabetes: now.dmN, undiagnosed: now.unN, cells: data.cells.map((c, i) => ({ adults: c.adults, diabetes: now.dm[i], undiagnosed: now.un[i], over60: c.agesex.slice(8).reduce((t, v) => t + v, 0) })) }; },
   };
 }
