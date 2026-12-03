@@ -1,4 +1,4 @@
-/* San Francisco by zip code: type a zip, glide down into Google's photorealistic 3D city,
+/* Alameda County by zip code: type a zip, glide down into Google's photorealistic 3D city,
    with a glowing border around that zip code.
 
    Smoothness: before every flight, the destination is loaded out of sight (a second, invisible
@@ -7,7 +7,8 @@
    Zip shapes: US Census Bureau 2020 ZIP Code Tabulation Areas (zips.json). */
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { TilesRenderer, GlobeControls, WGS84_ELLIPSOID } from '3d-tiles-renderer/three';
+import { TilesRenderer, WGS84_ELLIPSOID } from '3d-tiles-renderer/three';
+import { createLayer } from './layer.js';
 import { CesiumIonAuthPlugin, GLTFExtensionsPlugin, TilesFadePlugin, TileCompressionPlugin } from '3d-tiles-renderer/three/plugins';
 
 const $ = (id) => document.getElementById(id);
@@ -16,9 +17,9 @@ const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);   // 
 const lerp = (a, b, t) => a + (b - a) * t;
 const lerpAngle = (a, b, t) => a + (((b - a + 540) % 360) - 180) * t;      // the short way round
 
-const CITY = { lat: 37.758, lng: -122.444, dist: 15500, heading: 15, pitch: 52 };   // the whole-city view
-const FLIGHT_MS = 5200;
-const BORDER = 0x3ee6ff;
+const CITY = { lat: 37.705, lng: -122.03, dist: 62000, heading: 330, pitch: 50 };   // the whole-county view
+const FLIGHT_MS = 2400;
+const BORDER = 0xff3b3b;
 
 // ------------------------------------------------------------------ scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -39,6 +40,8 @@ let orbiting = true;              // slow turn around the current place until yo
 let border = null;                // the glowing wall around the current zip
 let current = null;               // the zip being shown
 let zips = new Map();
+let layer = null;                 // the diabetes heat map (layer.js)
+let hoverHold = false;            // pause the slow turn while the pointer rests on a column
 
 // ------------------------------------------------------------------ camera
 // Place the camera looking at (lat, lng) from `dist` metres away, facing `heading`
@@ -78,7 +81,7 @@ function zipInfo(f) {
 // The view that frames a zip nicely: far enough to see all of it, tilted for depth.
 function viewFor(z) {
   const fit = z.radius / Math.tan(rad(camera.fov / 2)) / Math.min(1, camera.aspect * 0.9);
-  return { lat: z.lat, lng: z.lng, alt: 0, dist: Math.max(900, fit * 1.05), heading: view.heading + 25, pitch: 50 };
+  return { lat: z.lat, lng: z.lng, alt: 0, dist: Math.max(900, fit * 1.05), heading: view.heading + 25, pitch: z.radius > 6000 ? 45 : 50 };
 }
 
 // ------------------------------------------------------------------ border
@@ -120,12 +123,15 @@ function groundAt(lat, lng, fallback) {
 
 function buildBorder(z) {
   if (border) { scene.remove(border); border.geometry.dispose(); border = null; }
-  // Even spacing (~25 m) so the wall hugs hills instead of cutting through them.
+  // Even spacing (~25 m, wider for very large zips) so the wall hugs hills instead of cutting through them.
   const pts = [];
   const mx = 111320 * Math.cos(rad(z.lat)), my = 110540;
+  let perimeter = 0;
+  for (let i = 1; i < z.ring.length; i++) perimeter += Math.hypot((z.ring[i][0] - z.ring[i - 1][0]) * mx, (z.ring[i][1] - z.ring[i - 1][1]) * my);
+  const spacing = Math.max(25, perimeter / 1500);
   for (let i = 1; i < z.ring.length; i++) {
     const [x0, y0] = z.ring[i - 1], [x1, y1] = z.ring[i];
-    const n = Math.max(1, Math.ceil(Math.hypot((x1 - x0) * mx, (y1 - y0) * my) / 25));
+    const n = Math.max(1, Math.ceil(Math.hypot((x1 - x0) * mx, (y1 - y0) * my) / spacing));
     for (let k = 0; k < n; k++) pts.push([lerp(x0, x1, k / n), lerp(y0, y1, k / n)]);
   }
   pts.push(pts[0]);
@@ -135,7 +141,7 @@ function buildBorder(z) {
   // Skip roof-top spikes: use the lower of each point and its neighbours, so the wall sits on the street.
   const ground = heights.map((h, i) => Math.min(h, heights[Math.max(0, i - 1)], heights[Math.min(heights.length - 1, i + 1)]));
 
-  const wallHeight = Math.min(260, Math.max(90, z.radius * 0.09));
+  const wallHeight = Math.min(2000, Math.max(90, z.radius * 0.09));   // taller for big rural zips seen from far away
   const g = tiles.group.matrixWorld;
   const origin = WGS84_ELLIPSOID.getCartographicToPosition(rad(z.lat), rad(z.lng), 0, new THREE.Vector3()).applyMatrix4(g);
   const pos = [], up = [], along = [], index = [];
@@ -175,7 +181,7 @@ function preload(v, onProgress) {
       onProgress?.(p);
       calm = p >= 1 ? calm + 1 : 0;
       // Finished (and stayed finished for a moment), or waited long enough: go anyway.
-      if (calm > 8 || performance.now() - started > 9000) return done();
+      if (calm > 2 || performance.now() - started > 5000) return done();
       setTimeout(check, 120);
     })();
   });
@@ -216,9 +222,13 @@ async function showZip(code) {
   $('card').classList.add('out');
   $('go').disabled = true;
   if (border) wallMaterial.uniforms.uGrow.value = 0;
+  layer.hide();
   const target = viewFor(z);
   $('busy').hidden = false;
-  await preload(target, (p) => { $('busy').textContent = `Loading ${code}… ${Math.round(p * 100)}%`; });
+  const [hasLayer] = await Promise.all([      // fetch the zip's diabetes layer while the 3D view loads
+    z.layer ? layer.load(code) : false,
+    preload(target, (p) => { $('busy').textContent = `Loading ${code}… ${Math.round(p * 100)}%`; }),
+  ]);
   if (my !== busyToken) return true;
   $('busy').hidden = true;
   current = z;
@@ -229,10 +239,12 @@ async function showZip(code) {
   stopScouting();
   $('cardZip').textContent = z.zip;
   $('cardName').textContent = z.name;
-  $('cardMeta').textContent = `${z.landKm2.toFixed(1)} km² of land · San Francisco, CA`;
+  $('cardMeta').textContent = `${z.landKm2.toFixed(1)} km² of land · Alameda County, CA`;
   $('card').classList.remove('out');
   $('go').disabled = false;
   growBorder();
+  $('noLayer').hidden = !!hasLayer;
+  if (hasLayer) layer.show(z.ring);
   orbiting = true;
   return true;
 }
@@ -240,7 +252,7 @@ async function showZip(code) {
 function growBorder() {
   const start = performance.now();
   (function rise(now) {
-    const t = Math.min(1, (now - start) / 1400);
+    const t = Math.min(1, (now - start) / 700);
     wallMaterial.uniforms.uGrow.value = ease(t);
     if (t < 1) requestAnimationFrame(rise);
   })(start);
@@ -250,10 +262,11 @@ async function showCity() {
   const my = ++busyToken;
   $('card').classList.add('out');
   wallMaterial.uniforms.uGrow.value = 0;
+  layer.hide();
   current = null;
   $('zip').value = '';
   history.replaceState(null, '', location.pathname);
-  await fly({ ...CITY, alt: 0, heading: view.heading - 20 }, 4200);
+  await fly({ ...CITY, alt: 0, heading: view.heading - 20 }, 1900);
   if (my === busyToken) { orbiting = true; $('go').disabled = false; }
 }
 
@@ -262,9 +275,8 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (flight) stepFlight(now);
-  else if (orbiting) view.heading = (view.heading + dt * (current ? 2.2 : 1.2)) % 360;   // slow turn
-  if (flight || orbiting) aim(camera, view);
-  else controls.update();
+  else if (orbiting && !hoverHold) view.heading = (view.heading + dt * (current ? 2.2 : 1.2)) % 360;   // slow turn
+  aim(camera, view);
   camera.updateMatrixWorld();
   wallMaterial.uniforms.uTime.value = now / 1000;
   tiles.setCamera(camera);
@@ -274,17 +286,54 @@ function frame(now) {
   showCredits();
 }
 
-// Grabbing the map stops the slow turn and lets you look around freely.
-renderer.domElement.addEventListener('pointerdown', () => {
+// ------------------------------------------------------------------ looking around
+// Simple, predictable controls that all act on the place you are looking at:
+//   drag               turn (left/right) and tilt (up/down), all the way round
+//   right-drag or shift-drag   slide the map
+//   scroll or pinch    zoom
+//   arrow keys         turn and tilt;  + and -  zoom
+const clampNum = (v, a, b) => Math.min(b, Math.max(a, v));
+function grab() { orbiting = false; $('hint').classList.add('seen'); }
+function turn(dHeading, dPitch) {
+  view.heading = (view.heading + dHeading + 360) % 360;
+  view.pitch = clampNum(view.pitch + dPitch, 0, 85);        // 0 = straight down, 85 = almost level with the horizon
+}
+function zoom(factor) { view.dist = clampNum(view.dist * factor, 150, 250000); }
+function slide(dx, dy) {                                      // pixels dragged -> metres on the ground
+  const mpp = view.dist * 2 * Math.tan(rad(camera.fov / 2)) / innerHeight, h = rad(view.heading);
+  const right = -dx * mpp, ahead = dy * mpp / Math.max(0.35, Math.cos(rad(view.pitch)));
+  view.lng += (Math.cos(h) * right + Math.sin(h) * ahead) / (111320 * Math.cos(rad(view.lat)));
+  view.lat += (-Math.sin(h) * right + Math.cos(h) * ahead) / 110540;
+}
+let drag = null;
+const el = renderer.domElement;
+el.addEventListener('contextmenu', (e) => e.preventDefault());
+el.addEventListener('pointerdown', (e) => {
   if (flight) return;
-  orbiting = false;
-  controls.enabled = true;
+  grab();
+  drag = { x: e.clientX, y: e.clientY, slide: e.button === 2 || e.shiftKey };
+  el.setPointerCapture(e.pointerId);
 });
-renderer.domElement.addEventListener('wheel', () => {
+el.addEventListener('pointermove', (e) => {
+  if (!drag || flight) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.slide) slide(dx, dy); else turn(-dx * 0.3, -dy * 0.25);
+});
+for (const type of ['pointerup', 'pointercancel']) el.addEventListener(type, () => { drag = null; });
+el.addEventListener('wheel', (e) => {
+  e.preventDefault();
   if (flight) return;
-  orbiting = false;
-  controls.enabled = true;
-}, { passive: true });
+  grab();
+  // Trackpad pinches arrive as many tiny steps (with ctrlKey set), so they get a bigger boost.
+  zoom(Math.exp(e.deltaY * (e.ctrlKey ? 0.012 : 0.0018)));
+}, { passive: false });
+addEventListener('keydown', (e) => {
+  if (flight || e.target.tagName === 'INPUT') return;
+  const act = { ArrowLeft: () => turn(-6, 0), ArrowRight: () => turn(6, 0), ArrowUp: () => turn(0, 4), ArrowDown: () => turn(0, -4),
+    '+': () => zoom(0.85), '=': () => zoom(0.85), '-': () => zoom(1 / 0.85) }[e.key];
+  if (act) { e.preventDefault(); grab(); act(); }
+});
 
 let lastCredits = '';
 function showCredits() {
@@ -314,7 +363,7 @@ $('search').addEventListener('submit', (e) => {
   e.preventDefault();
   const code = $('zip').value.trim();
   if (!/^\d{5}$/.test(code)) return flash('Enter a 5-digit zip code.');
-  if (!zips.has(code)) return flash(`${code} isn't a San Francisco residential zip code.`);
+  if (!zips.has(code)) return flash(`${code} isn't an Alameda County zip code.`);
   $('msg').hidden = true;
   $('zip').blur();
   showZip(code);
@@ -322,7 +371,7 @@ $('search').addEventListener('submit', (e) => {
 $('zip').addEventListener('input', () => { $('zip').value = $('zip').value.replace(/\D/g, '').slice(0, 5); });
 $('overview').addEventListener('click', showCity);
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && current && !flight) showCity(); });
-// Links like …/#94110 go straight to that zip (also when only the # part changes).
+// Links like …/#94612 go straight to that zip (also when only the # part changes).
 addEventListener('hashchange', () => { const z = location.hash.slice(1); if (tiles && zips.has(z) && z !== current?.zip) showZip(z); });
 
 // ------------------------------------------------------------------ start
@@ -357,12 +406,11 @@ async function start() {
     }
   });
 
-  controls = new GlobeControls(scene, camera, renderer.domElement);
-  controls.setEllipsoid(tiles.ellipsoid, tiles.group);
-  controls.enableDamping = true;
-  controls.enabled = false;
+  controls = { enabled: false };   // flights switch this off and on; the handlers above do the moving
+  layer = createLayer({ scene, camera, renderer, getTiles: () => tiles, groundAt, onHoverChange: (on) => { hoverHold = on; },
+    lookAt: (lat, lng) => { if (!flight) fly({ ...view, lat, lng, dist: Math.min(view.dist, 3500), pitch: 55 }, 1500); } });
 
-  // Open on the whole city, fully loaded before the curtain lifts.
+  // Open on the whole county, fully loaded before the curtain lifts.
   aim(camera, view);
   renderer.setAnimationLoop(frame);
   await preload(view, (p) => { $('loadBar').style.width = Math.round(p * 100) + '%'; });
@@ -375,6 +423,5 @@ async function start() {
 }
 start();
 
-// For teammates wiring in the model: window.zipmap.show('94110'), window.zipmap.city(), window.zipmap.zips
-window.zipmap = { show: showZip, city: showCity, get zips() { return [...zips.values()]; } };
-
+// For teammates wiring in the model: window.zipmap.show('94612'), window.zipmap.city(), window.zipmap.zips
+window.zipmap = { show: showZip, city: showCity, get zips() { return [...zips.values()]; }, get results() { return layer?.results; } };
