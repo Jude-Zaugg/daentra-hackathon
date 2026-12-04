@@ -272,6 +272,7 @@ async function showMany(codes = DEMO_ZIPS) {
   let radius = 0;
   for (const z of zs) for (const [x, y] of z.ring) radius = Math.max(radius, Math.hypot((x - lng) * mx, (y - lat) * my2));
   const target = { ...viewFor({ lat, lng, radius: radius * 0.85 }), heading: 55, pitch: 48 };
+  overview = target;
   $('busy').hidden = false;
   const [ok] = await Promise.all([
     layer.loadMany(zs.map((z) => z.zip)),
@@ -439,7 +440,8 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape' && current && !fligh
 addEventListener('hashchange', () => { const z = location.hash.slice(1); if (!tiles || z === current?.zip) return; if (z === 'demo') showMany(); else if (zips.has(z)) showZip(z); });
 $('allBtn')?.addEventListener('click', () => showMany());     // the button is off the page; the three-zip view opens at #demo
 // In the three-zip view, a zip's name tag or its line on the card moves the camera to that zip. All three stay on screen.
-addEventListener('zipmap:focus', (e) => { const z = zips.get(e.detail); if (z && current?.multi) { orbiting = false; fly({ ...viewFor(z), heading: 55, pitch: 48 }, 1800); } });
+let overview = null;               // the camera position that frames all the demo zips
+addEventListener('zipmap:focus', (e) => { if (!current?.multi) return; const z = zips.get(e.detail); orbiting = false; if (z) fly({ ...viewFor(z), heading: 55, pitch: 48 }, 1800); else if (overview) fly(overview, 1800); });
 
 // ------------------------------------------------------------------ start
 async function start() {

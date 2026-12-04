@@ -288,24 +288,40 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
 
   // ---------------------------------------------------------------- panels
   // The overview of several zips: one line per zip on the card. Clicking a line moves the camera to that zip; all zips stay on screen.
+  let focusZip = null;                            // in the overview: the zip whose numbers the card shows (null = all of them)
+  function setFocus(z) {
+    focusZip = z;
+    dispatchEvent(new CustomEvent('zipmap:focus', { detail: z }));      // app.js moves the camera
+    renderCard();
+  }
   function renderParts() {
     const el = $('zipList');
     el.hidden = !data.multi;
     if (!data.multi) return;
     el.innerHTML = data.parts.map((p) => {
-      let a = 0, un = 0;
-      for (let i = p.from; i < p.to; i++) { a += data.cells[i].adults; un += data.cells[i].adults * now.un[i]; }
-      return `<button type="button" data-zip="${p.zip}"><span><b>${p.name}</b> ${p.zip}</span><span><b>${num(un)}</b> undiagnosed</span></button>`;
-    }).join('');
-    el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => dispatchEvent(new CustomEvent('zipmap:focus', { detail: b.dataset.zip }))));
+      let un = 0;
+      for (let i = p.from; i < p.to; i++) un += data.cells[i].adults * now.un[i];
+      return `<button type="button" data-zip="${p.zip}" class="${p.zip === focusZip ? 'on' : ''}" aria-pressed="${p.zip === focusZip}"><span><b>${p.name}</b> ${p.zip}</span><span><b>${num(un)}</b> undiagnosed</span></button>`;
+    }).join('') + (focusZip ? '<button type="button" data-zip="" class="all">← All three zip codes</button>' : '');
+    el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => setFocus(b.dataset.zip && b.dataset.zip !== focusZip ? b.dataset.zip : null)));
   }
   function renderCard() {
     renderParts();
-    const d = now.dmN - base.dmN, du = now.unN - base.unN, changed = Math.abs(d) >= 0.5 || Math.abs(du) >= 0.5;
+    // The two big numbers: everything on screen, or just the zip picked in the list.
+    const part = data.multi && focusZip ? data.parts.find((p) => p.zip === focusZip) : null;
+    const sum = (r) => {
+      if (!part) return { adults: r.adults, dmN: r.dmN, unN: r.unN };
+      const t = { adults: 0, dmN: 0, unN: 0 };
+      for (let i = part.from; i < part.to; i++) { const a = data.cells[i].adults; t.adults += a; t.dmN += a * r.dm[i]; t.unN += a * r.un[i]; }
+      return t;
+    };
+    const n = sum(now), b = sum(base);
+    if (data.multi) { $('cardZip').textContent = part ? part.zip : '3 ZIPS'; $('cardName').textContent = part ? `${part.name} ${part.zip}` : 'Three zip codes'; }
+    const d = n.dmN - b.dmN, du = n.unN - b.unN, changed = Math.abs(d) >= 0.5 || Math.abs(du) >= 0.5;
     const sign = (v) => (Math.round(v) >= 0 ? '+' : '−') + num(Math.abs(v));
     $('stats').innerHTML = `
-      <div class="stat"><b>${num(now.dmN)}</b><span>adults estimated to have diabetes (${pct(now.dmN / now.adults)})</span></div>
-      <div class="stat key"><b>${num(now.unN)}</b><span>of them likely don't know it yet</span></div>
+      <div class="stat"><b>${num(n.dmN)}</b><span>adults estimated to have diabetes (${pct(n.dmN / n.adults)})</span></div>
+      <div class="stat key"><b>${num(n.unN)}</b><span>of them likely don't know it yet</span></div>
       <div class="delta" ${changed ? '' : 'hidden'}>With your settings: ${sign(d)} with diabetes, ${sign(du)} undiagnosed.</div>`;
     $('legendLo').textContent = pct(scale[metric][5]); $('legendHi').textContent = pct(scale[metric][STEPS - 6]);
     $('legendMid').textContent = `Estimated share of adults ${metric === 'diabetes' ? 'with diabetes' : 'with undiagnosed diabetes'}`;
@@ -565,7 +581,7 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       for (let i = p.from; i < p.to; i++) { x += local[i][0] * data.cells[i].adults; y += local[i][1] * data.cells[i].adults; w += data.cells[i].adults; }
       const el = document.createElement('button');
       el.type = 'button'; el.className = 'zipTag'; el.textContent = p.zip; el.title = `Zoom to ${p.zip}`;
-      el.addEventListener('click', () => dispatchEvent(new CustomEvent('zipmap:focus', { detail: p.zip })));
+      el.addEventListener('click', () => setFocus(p.zip === focusZip ? null : p.zip));
       $('pins').appendChild(el);
       tags.push({ el, x: x / w, y: y / w });
     }
@@ -678,7 +694,7 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
       ]);
       if (!d) return false;
       data = d; dynamic = dyn || { signals: [], fetched: '' }; zip = code;
-      adjust = { unemp: 1, unins: 1, snap: 1 }; manual = null; siteCount = 3;
+      adjust = { unemp: 1, unins: 1, snap: 1 }; manual = null; siteCount = 3; focusZip = null;
       base = run(adjust); now = base; scale = null;
       return true;
     },
@@ -714,7 +730,7 @@ export function createLayer({ scene, camera, renderer, getTiles, groundAt, onHov
         }
       }
       zip = codes.join('+');
-      adjust = { unemp: 1, unins: 1, snap: 1 }; manual = null;
+      adjust = { unemp: 1, unins: 1, snap: 1 }; manual = null; focusZip = null;
       base = run(adjust); now = base; scale = null;
       return true;
     },
